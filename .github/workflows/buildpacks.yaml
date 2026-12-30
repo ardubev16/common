@@ -1,0 +1,82 @@
+name: Buildpacks
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  # The pinned digest also forces pack to treat the builder as untrusted.
+  BUILDER: heroku/builder@sha256:f2b39587b515d2b1b2a72766bc1a70e571fd60e7f5e5651e26f42d127e85cfe2
+  IMAGE: ghcr.io/${{ github.repository }}
+  # In a pull request, github.sha is a temporary merge commit.
+  COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install pack
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/buildpacks/pack/releases/download/v0.41.0/pack-v0.41.0-linux.tgz
+          echo "bfe7d0d2db7516eb1dd3d17a001746cd11e5ac2263f097ca43987fe32f69ed30  pack-v0.41.0-linux.tgz" | sha256sum -c
+          sudo tar -xzf pack-v0.41.0-linux.tgz -C /usr/local/bin pack
+
+      - name: Check that the builder is pinned and untrusted
+        run: |
+          if [[ ! $BUILDER =~ @sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::The builder must be pinned by digest: $BUILDER"
+            exit 1
+          fi
+          trusted=$(pack config trusted-builders list)
+          # An entry without a tag trusts the whole repository, digests included.
+          if grep -qxE " *(${BUILDER%@*}|$BUILDER)" <<<"$trusted"; then
+            echo "::error::pack trusts this builder, so app code could read the registry password: $BUILDER"
+            exit 1
+          fi
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
+
+      - name: Choose the buildpacks
+        run: |
+          buildpacks=()
+          if [[ -f package.json ]]; then buildpacks+=(heroku/nodejs); fi
+          if [[ -f pyproject.toml ]]; then buildpacks+=(heroku/python); fi
+          if (( ${#buildpacks[@]} == 0 )); then
+            echo "::error::No package.json or pyproject.toml in the root of the repository"
+            exit 1
+          fi
+          if [[ ! -f Procfile ]]; then
+            echo "::error::No Procfile in the root of the repository"
+            exit 1
+          fi
+          buildpacks+=(heroku/procfile)
+          (IFS=,; echo "BUILDPACKS=${buildpacks[*]}") | tee -a "$GITHUB_ENV"
+
+      - name: Login to GHCR
+        run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          TOKEN: ${{ github.token }}
+
+      - name: Build and publish
+        run: |
+          build() {
+            pack build "$IMAGE:$COMMIT" --publish --builder "$BUILDER" --buildpack "$BUILDPACKS" \
+              --cache "type=build;format=image;name=$IMAGE/cache:latest" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          }
+          build && exit
+          # 62 is the code of the export phase, the one that uploads the image. A broken app fails earlier, with 51.
+          grep -q "failed with status code: 62" "$RUNNER_TEMP/build.log" || exit 1
+          echo "::warning::The upload failed, trying once more"
+          build
