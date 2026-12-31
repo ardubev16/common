@@ -72,8 +72,8 @@ jobs:
       - name: Build and publish
         run: |
           build() {
-            pack build "$IMAGE:$COMMIT" --publish --builder "$BUILDER" --buildpack "$BUILDPACKS" \
-              --cache "type=build;format=image;name=$IMAGE/cache:latest" 2>&1 | tee "$RUNNER_TEMP/build.log"
+            pack build "$IMAGE:$COMMIT" --publish --builder "$BUILDER" --buildpack "$BUILDPACKS" 2>&1 |
+              tee "$RUNNER_TEMP/build.log"
           }
           build && exit
           # 62 is the code of the export phase, the one that uploads the image. A broken app fails earlier, with 51.
