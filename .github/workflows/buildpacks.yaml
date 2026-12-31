@@ -16,7 +16,8 @@ env:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # FIXME: ubuntu-latest has Docker 29.4.2, whose image store breaks pack: https://github.com/buildpacks/pack/issues/2747
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
       run:
